@@ -35,7 +35,12 @@ from litellm.llms.custom_httpx.http_handler import (
 from litellm.types.litellm_params import MCP_HANDLER_KWARG_NAMES
 from litellm.types.llms.bedrock import GuardrailConfigBlock
 from litellm.types.llms.openai import AllMessageValues
-from litellm.types.utils import ModelResponse, Usage
+from litellm.types.utils import (
+    ChatCompletionTokenLogprob,
+    ChoiceLogprobs,
+    ModelResponse,
+    Usage,
+)
 from litellm.utils import CustomStreamWrapper
 
 if TYPE_CHECKING:
@@ -363,6 +368,7 @@ class AmazonInvokeConfig(BaseConfig, BaseAWSLLM):
         )
         provider: Final = self.get_bedrock_invoke_provider(model)
         outputText: str | None = None
+        raw_logprobs: list | None = None
         try:
             if provider == "cohere":
                 cohere_response: Final = _COHERE_INVOKE_RESPONSE.validate_python(completion_response)
@@ -419,6 +425,7 @@ class AmazonInvokeConfig(BaseConfig, BaseAWSLLM):
                 outputText = ai21_response.get("completions")[0].get("data").get("text")
             elif provider == "meta" or provider == "llama" or provider == "deepseek_r1":
                 outputText = _LLAMA_INVOKE_RESPONSE.validate_python(completion_response)["generation"]
+                raw_logprobs = completion_response.get("logprobs") or None
             elif provider == "mistral":
                 outputText = litellm.AmazonMistralConfig.get_outputText(completion_response, model_response)
             else:  # amazon titan
@@ -451,6 +458,21 @@ class AmazonInvokeConfig(BaseConfig, BaseAWSLLM):
                 message=f"Error parsing received text={outputText}.\nError-{e}",
                 status_code=raw_response.status_code,
                 headers=raw_response.headers,
+            )
+
+        if raw_logprobs:
+            token_logprobs = []
+            for item in raw_logprobs:
+                for token_id, logprob in item.items():
+                    token_logprobs.append(
+                        ChatCompletionTokenLogprob(
+                            token=str(token_id),
+                            logprob=float(logprob),
+                            top_logprobs=[],
+                        )
+                    )
+            model_response.choices[0].logprobs = ChoiceLogprobs(  # type: ignore
+                content=token_logprobs
             )
 
         ## CALCULATING USAGE - bedrock returns usage in the headers
